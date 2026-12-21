@@ -164,8 +164,52 @@ def detect_format(chemin):
     return None
 
 
+def trouver_7z():
+    """Localise l'executable 7z.exe de 7-Zip (PATH ou emplacements
+    d'installation classiques sous Windows). Retourne le chemin ou None."""
+    candidats = []
+    if sys.platform.startswith("win"):
+        candidats += [
+            r"C:\Program Files\7-Zip\7z.exe",
+            r"C:\Program Files (x86)\7-Zip\7z.exe",
+        ]
+    for nom in ("7z", "7za", "7zr"):
+        try:
+            p = shutil.which(nom)
+            if p:
+                candidats.append(p)
+        except Exception:
+            pass
+    for c in candidats:
+        if c and os.path.isfile(c):
+            return c
+    return None
+
+
+def extraire_7z_avec_exe(archive_path, dossier, log=None):
+    """Extraction d'un .7z avec l'executable 7z de 7-Zip (supporte BCJ2,
+    contrairement a py7zr). Retourne True en cas de succes."""
+    exe = trouver_7z()
+    if not exe:
+        if log:
+            log("7z.exe introuvable : installez 7-Zip depuis https://7-zip.org/download.html")
+        return False
+    try:
+        subprocess.run(
+            [exe, "x", archive_path, f"-o{dossier}", "-y"],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        return True
+    except (subprocess.CalledProcessError, OSError) as e:
+        if log:
+            log(f"Echec de l'extraction 7z.exe : {e}")
+        return False
+
+
 def assurer_py7zr(log=None):
-    """Verifie que le module py7zr (necessaire pour extraire les .7z) est
+    """Verifie que le module py7zr (fallback pour extraire les .7z) est
     present ; sinon tente de l'installer automatiquement via pip."""
     try:
         import py7zr  # noqa: F401
@@ -257,14 +301,18 @@ def unzip_and_open(archive_path, fmt=None, log=None):
         with zipfile.ZipFile(archive_path) as zf:
             zf.extractall(dossier)
     elif fmt == "7z":
-        if not assurer_py7zr(log=log):
+        if extraire_7z_avec_exe(archive_path, dossier, log=log):
+            pass
+        elif not assurer_py7zr(log=log):
             raise ImportError(
-                "py7zr indisponible et l'installation automatique a echoue. "
-                "Installez-le manuellement : pip install py7zr"
+                "7z.exe introuvable et py7zr indisponible. "
+                "Installez 7-Zip depuis https://7-zip.org/download.html "
+                "ou py7zr (pip install py7zr)."
             )
-        import py7zr
-        with py7zr.SevenZipFile(archive_path, mode="r") as z:
-            z.extractall(path=dossier)
+        else:
+            import py7zr
+            with py7zr.SevenZipFile(archive_path, mode="r") as z:
+                z.extractall(path=dossier)
     else:
         raise ValueError("Format d'archive non reconnu (ni ZIP, ni 7z).")
 
@@ -698,6 +746,8 @@ class DecodeApp(tk.Tk):
         exe = self.exe_path_var.get().strip() or None
         if dossier and os.path.isdir(dossier):
             exes = chercher_exe_dans_dossier(dossier, recursive=False)
+            if not exes:
+                exes = chercher_exe_dans_dossier(dossier, recursive=True)
             if exes:
                 saved = self.exe_path_var.get().strip()
                 if saved in exes:
