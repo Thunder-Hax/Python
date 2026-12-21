@@ -164,35 +164,131 @@ def detect_format(chemin):
     return None
 
 
-def trouver_7z():
+# ----------------------------------------------------------------------------
+# 7-Zip : localisation automatique, telechargement et installation si besoin
+# ----------------------------------------------------------------------------
+
+SEVEN_ZIP_REPO = "ip7z/7zip"
+SEVEN_ZIP_API_LATEST = f"https://api.github.com/repos/{SEVEN_ZIP_REPO}/releases/latest"
+
+SEVEN_ZIP_PATHS = [
+    r"C:\Program Files\7-Zip\7z.exe",
+    r"C:\Program Files (x86)\7-Zip\7z.exe",
+]
+
+
+def resoudre_url_7z_x64(log=None, timeout=30):
+    """Recupere l'URL de telechargement de l'installeur 7-Zip x64 (dernier
+    release) depuis l'API GitHub. Aucune URL n'est code en dur."""
+    try:
+        req = urllib.request.Request(
+            SEVEN_ZIP_API_LATEST,
+            headers={"User-Agent": "Decode-Image-App"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        assets = data.get("assets", [])
+        for a in assets:
+            name = a.get("name", "")
+            if name.lower().endswith(".exe") and "x64" in name.lower():
+                url = a.get("browser_download_url")
+                if url:
+                    if log:
+                        log(f"URL 7-Zip x64 resolue : {name} ({url})")
+                    return url
+        if log:
+            log("Aucun installeur 7z-x64.exe trouve dans les releases GitHub.")
+        return None
+    except Exception as e:
+        if log:
+            log(f"Echec de resolution de l'URL 7-Zip x64 : {e}")
+        return None
+
+
+def telecharger_et_installer_7z(log=None):
+    """Telecharge l'installeur 7-Zip (x64, dernier release) depuis GitHub
+    releases et l'installe silencieusement. Retourne True si 7z.exe est
+    disponible apres installation."""
+    if not sys.platform.startswith("win"):
+        if log:
+            log("Installation automatique de 7-Zip supportee uniquement sous Windows.")
+        return False
+
+    try:
+        import tempfile
+        url = resoudre_url_7z_x64(log=log)
+        if not url:
+            return False
+        nom_fichier = url.split("/")[-1] or "7z-x64.exe"
+        installeur = os.path.join(tempfile.gettempdir(), nom_fichier)
+        if log:
+            log(f"Telechargement de 7-Zip depuis {url} ...")
+        with urllib.request.urlopen(url, timeout=60) as resp, \
+                open(installeur, "wb") as out:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                out.write(chunk)
+        if log:
+            log("Telechargement termine. Installation silencieuse de 7-Zip ...")
+        # /S = mode silencieux (NSIS), /D= repertoire de destination
+        subprocess.run(
+            [installeur, "/S", "/D=C:\\Program Files\\7-Zip"],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=120,
+        )
+        if log:
+            log("Installation de 7-Zip terminee.")
+        return os.path.isfile(r"C:\Program Files\7-Zip\7z.exe")
+    except Exception as e:
+        if log:
+            log(f"Echec de l'installation automatique de 7-Zip : {e}")
+        return False
+
+
+def trouver_7z(auto_install=True, log=None):
     """Localise l'executable 7z.exe de 7-Zip (PATH ou emplacements
-    d'installation classiques sous Windows). Retourne le chemin ou None."""
-    candidats = []
-    if sys.platform.startswith("win"):
-        candidats += [
-            r"C:\Program Files\7-Zip\7z.exe",
-            r"C:\Program Files (x86)\7-Zip\7z.exe",
-        ]
+    d'installation classiques sous Windows). Si auto_install et qu'aucun
+    exe n'est trouve, tente de le telecharger et l'installer automatiquement.
+    Retourne le chemin ou None."""
     for nom in ("7z", "7za", "7zr"):
         try:
             p = shutil.which(nom)
-            if p:
-                candidats.append(p)
+            if p and os.path.isfile(p):
+                return p
         except Exception:
             pass
-    for c in candidats:
+    for c in SEVEN_ZIP_PATHS:
         if c and os.path.isfile(c):
             return c
+    if auto_install and sys.platform.startswith("win"):
+        if log:
+            log("7z.exe introuvable : tentative d'installation automatique de 7-Zip...")
+        if telecharger_et_installer_7z(log=log):
+            for c in SEVEN_ZIP_PATHS:
+                if os.path.isfile(c):
+                    return c
+            for nom in ("7z", "7za", "7zr"):
+                try:
+                    p = shutil.which(nom)
+                    if p and os.path.isfile(p):
+                        return p
+                except Exception:
+                    pass
     return None
 
 
 def extraire_7z_avec_exe(archive_path, dossier, log=None):
     """Extraction d'un .7z avec l'executable 7z de 7-Zip (supporte BCJ2,
     contrairement a py7zr). Retourne True en cas de succes."""
-    exe = trouver_7z()
+    exe = trouver_7z(auto_install=True, log=log)
     if not exe:
         if log:
-            log("7z.exe introuvable : installez 7-Zip depuis https://7-zip.org/download.html")
+            log("7z.exe introuvable et l'installation automatique a echoue. "
+                "Installez 7-Zip manuellement depuis https://7-zip.org/download.html")
         return False
     try:
         subprocess.run(
